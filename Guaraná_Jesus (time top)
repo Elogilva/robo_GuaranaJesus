@@ -1,0 +1,170 @@
+package ROBOZIN;
+
+import robocode.*;
+import robocode.util.Utils;
+import java.awt.geom.Point2D;
+import java.util.*;
+import java.io.IOException;
+import java.awt.Color;
+
+public class Guaraná_Jesus extends TeamRobot {
+
+    private double direcaoMovimento = 1;
+    private String nomeDoAlvo = null;
+
+    private final Map<String, Integer> tirosPorInimigo = new HashMap<>();
+    private final Map<String, Double> energiaPorInimigo = new HashMap<>();
+    private final Map<String, Double> distanciaPorInimigo = new HashMap<>();
+
+    private boolean radarLivre = true;
+
+    @Override
+    public void run() {
+	setBodyColor(new Color(255, 105, 180)); 
+        setGunColor(new Color(0, 102, 255));    
+        setRadarColor(new Color(255, 105, 180)); 
+        setScanColor(new Color(0, 102, 255));   
+        setBulletColor(new Color(255, 105, 180)); 
+        setAdjustGunForRobotTurn(true);
+        setAdjustRadarForGunTurn(true);
+        
+
+        
+        setTurnRadarRight(Double.POSITIVE_INFINITY);
+
+        while (true) {
+            if (radarLivre) {
+                setTurnRadarRight(45);
+            }
+            execute();
+        }
+    }
+
+    @Override
+    public void onScannedRobot(ScannedRobotEvent e) {
+        
+        if (isTeammate(e.getName())) return;
+
+        String nomeInimigo = e.getName();
+        double distancia = e.getDistance();
+        double anguloAbsoluto = getHeadingRadians() + e.getBearingRadians();
+
+        
+        energiaPorInimigo.put(nomeInimigo, e.getEnergy());
+        distanciaPorInimigo.put(nomeInimigo, distancia);
+
+       
+        try {
+            broadcastMessage("ENEMY:" + nomeInimigo + ":" + distancia);
+        } catch (IOException ignored) {}
+
+       
+        if (nomeDoAlvo == null) {
+            nomeDoAlvo = nomeInimigo;
+        } else {
+         
+            Double distAlvoAtual = distanciaPorInimigo.getOrDefault(nomeDoAlvo, Double.MAX_VALUE);
+            if (distancia < distAlvoAtual) {
+                nomeDoAlvo = nomeInimigo;
+            }
+        }
+
+       
+        double ajusteRadar = Utils.normalRelativeAngle(anguloAbsoluto - getRadarHeadingRadians());
+        double extraScan = ajusteRadar > 0 ? Math.PI / 8 : -Math.PI / 8;
+        setTurnRadarRightRadians(ajusteRadar + extraScan);
+        radarLivre = true;
+
+        if (!nomeInimigo.equals(nomeDoAlvo)) return;
+
+        // Predição e mira
+        double anguloInimigo = e.getHeadingRadians();
+        double velocidadeInimigo = e.getVelocity();
+        double potenciaTiro = Math.min(3.0, Math.max(1.0, 400 / distancia));
+        if (getEnergy() < 20) potenciaTiro = 1.2;
+        double velocidadeBala = 20 - 3 * potenciaTiro;
+
+        double inimigoX = getX() + Math.sin(anguloAbsoluto) * distancia;
+        double inimigoY = getY() + Math.cos(anguloAbsoluto) * distancia;
+        double prevX = inimigoX, prevY = inimigoY;
+
+        for (int i = 0; i < 20; i++) {
+            double tempo = Point2D.distance(getX(), getY(), prevX, prevY) / velocidadeBala;
+            prevX = inimigoX + Math.sin(anguloInimigo) * velocidadeInimigo * tempo;
+            prevY = inimigoY + Math.cos(anguloInimigo) * velocidadeInimigo * tempo;
+            prevX = Math.max(18, Math.min(getBattleFieldWidth() - 18, prevX));
+            prevY = Math.max(18, Math.min(getBattleFieldHeight() - 18, prevY));
+        }
+
+        double anguloTiro = Math.atan2(prevX - getX(), prevY - getY());
+        double giroCanhao = Utils.normalRelativeAngle(anguloTiro - getGunHeadingRadians());
+        setTurnGunRightRadians(giroCanhao);
+
+        if (getGunHeat() == 0 && Math.abs(giroCanhao) < Math.toRadians(15)) {
+            setFire(potenciaTiro);
+        }
+
+        
+        double orbita = e.getBearing() + 90 - 15 * direcaoMovimento;
+        setTurnRight(orbita);
+        setAhead((100 + Math.random() * 80) * direcaoMovimento);
+        evitarParedes();
+    }
+
+    @Override
+    public void onMessageReceived(MessageEvent e) {
+        try {
+            String msg = (String) e.getMessage();
+            if (msg.startsWith("ENEMY:")) {
+                String[] partes = msg.split(":");
+                String nomeInimigo = partes[1];
+                double distancia = Double.parseDouble(partes[2]);
+
+               
+                distanciaPorInimigo.put(nomeInimigo, distancia);
+
+               
+                if (nomeDoAlvo == null ||
+                        distancia < distanciaPorInimigo.getOrDefault(nomeDoAlvo, Double.MAX_VALUE)) {
+                    nomeDoAlvo = nomeInimigo;
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onHitByBullet(HitByBulletEvent e) {
+        if (isTeammate(e.getName())) return;
+        tirosPorInimigo.put(e.getName(), tirosPorInimigo.getOrDefault(e.getName(), 0) + 1);
+        direcaoMovimento = -direcaoMovimento;
+        setAhead(120 * direcaoMovimento);
+        setTurnRight(45 * direcaoMovimento);
+    }
+
+    @Override
+    public void onHitWall(HitWallEvent e) {
+        direcaoMovimento = -direcaoMovimento;
+        setBack(80);
+        setTurnRight(90);
+    }
+
+    @Override
+    public void onRobotDeath(RobotDeathEvent e) {
+        energiaPorInimigo.remove(e.getName());
+        tirosPorInimigo.remove(e.getName());
+        distanciaPorInimigo.remove(e.getName());
+        if (e.getName().equals(nomeDoAlvo)) {
+            nomeDoAlvo = null;
+        }
+    }
+
+    private void evitarParedes() {
+        double margem = 60;
+        if (getX() < margem || getX() > getBattleFieldWidth() - margem
+                || getY() < margem || getY() > getBattleFieldHeight() - margem) {
+            direcaoMovimento = -direcaoMovimento;
+            setAhead(120 * direcaoMovimento);
+            setTurnRight(90);
+        }
+    }
+}
